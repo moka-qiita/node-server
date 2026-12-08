@@ -59,12 +59,18 @@ const drainIncoming = (incoming: IncomingMessage | Http2ServerRequest): void => 
     return
   }
 
+  const initialSocket = incoming.socket
+  const hasSocketBytesRead = typeof initialSocket?.bytesRead === 'number'
+  const startBytes = hasSocketBytesRead ? initialSocket.bytesRead : 0
+  let lastBytes = startBytes
   let bytesRead = 0
+
   const cleanup = () => {
-    clearTimeout(timer)
+    clearInterval(timer)
     incoming.off('data', onData)
     incoming.off('end', cleanup)
     incoming.off('error', cleanup)
+    incoming.off('close', cleanup)
   }
 
   const forceClose = () => {
@@ -79,7 +85,14 @@ const drainIncoming = (incoming: IncomingMessage | Http2ServerRequest): void => 
     }
   }
 
-  const timer = setTimeout(forceClose, DRAIN_TIMEOUT_MS)
+  const timer = setInterval(() => {
+    const now = hasSocketBytesRead ? (incoming.socket?.bytesRead ?? lastBytes) : bytesRead
+    if (now === lastBytes || now - startBytes > MAX_DRAIN_BYTES) {
+      forceClose()
+      return
+    }
+    lastBytes = now
+  }, DRAIN_TIMEOUT_MS)
   timer.unref?.()
 
   const onData = (chunk: Buffer) => {
@@ -89,9 +102,11 @@ const drainIncoming = (incoming: IncomingMessage | Http2ServerRequest): void => 
     }
   }
 
+  incoming.removeAllListeners('data')
   incoming.on('data', onData)
   incoming.on('end', cleanup)
   incoming.on('error', cleanup)
+  incoming.on('close', cleanup)
 
   incoming.resume()
 }
